@@ -4,6 +4,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+PATH_SEP = " > "
+
 def parse_sum_xml(xml_path: Path) -> list[dict]:
     # Read with fallback in case SUM outputs extended ASCII (®, µ) without a matching encoding header
     raw_bytes = xml_path.read_bytes()
@@ -25,7 +27,7 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
 
             elif tag == "Setting":
                 setting_name = child.attrib.get("name", "Unnamed_Setting").strip()
-                full_path = " / ".join(menu_path + [setting_name])
+                full_path = PATH_SEP.join(menu_path + [setting_name])
 
                 # 1. Extract current value across Option, CheckBox, and Numeric/String settings
                 current_val = ""
