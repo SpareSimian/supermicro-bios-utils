@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-
 import csv
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-
 
 def parse_sum_xml(xml_path: Path) -> list[dict]:
     # Read with fallback in case SUM outputs extended ASCII (®, µ) without a matching encoding header
@@ -29,26 +27,43 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                 setting_name = child.attrib.get("name", "Unnamed_Setting").strip()
                 full_path = " / ".join(menu_path + [setting_name])
 
-                # SUM stores values either as child tags (<CurrentValue>) or attributes
-                curr_node = child.find("CurrentValue")
-                def_node = child.find("DefaultValue")
+                # 1. Current value: selectedOption for dropdowns, value for numeric/string inputs
+                current_val = child.attrib.get(
+                    "selectedOption",
+                    child.attrib.get("value", "")
+                ).strip()
 
-                current_val = (
-                    curr_node.text.strip()
-                    if (curr_node is not None and curr_node.text)
-                    else child.attrib.get("selectedOption", child.attrib.get("value", ""))
-                )
-                default_val = (
-                    def_node.text.strip()
-                    if (def_node is not None and def_node.text)
-                    else child.attrib.get("defaultOption", "")
-                )
+                if not current_val:
+                    curr_node = child.find("CurrentValue")
+                    if curr_node is not None and curr_node.text:
+                        current_val = curr_node.text.strip()
 
-                # Capture remaining metadata attributes (e.g., type, questionId)
+                # 2. Extract default value and available options from <Information>
+                default_val = ""
+                options_list = []
+                info_node = child.find("Information")
+                search_root = info_node if info_node is not None else child
+
+                for def_tag in ("DefaultOption", "DefaultStatus", "DefaultValue"):
+                    def_node = search_root.find(def_tag)
+                    if def_node is not None and def_node.text:
+                        default_val = def_node.text.strip()
+                        break
+
+                avail_node = search_root.find("AvailableOptions")
+                if avail_node is not None:
+                    options_list = [
+                        opt.text.strip()
+                        for opt in avail_node.findall("Option")
+                        if opt.text and opt.text.strip()
+                    ]
+
+                # 3. Capture remaining metadata attributes (e.g., type, questionId)
+                handled_keys = {"name", "selectedOption", "value", "defaultOption", "defaultValue"}
                 extra_attrs = {
                     k: v
                     for k, v in child.attrib.items()
-                    if k not in {"name", "selectedOption", "value", "defaultOption"}
+                    if k not in handled_keys
                 }
 
                 rows.append({
@@ -60,12 +75,10 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                     "Attributes": "; ".join(f"{k}={v}" for k, v in sorted(extra_attrs.items())),
                 })
             else:
-                # Recurse through any wrapper tags (e.g., <Information>, <System>)
                 walk(child, menu_path)
 
     walk(root, [])
     return rows
-
 
 def write_csv(rows: list[dict], csv_path: Path):
     if not rows:
@@ -81,10 +94,9 @@ def write_csv(rows: list[dict], csv_path: Path):
         writer.writeheader()
         writer.writerows(rows)
 
-
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python sum_xml_to_csv.py <input.xml> [output.csv]")
+        print("Usage: python sum2csv.py <input.xml> [output.csv]")
         sys.exit(1)
 
     in_file = Path(sys.argv[1])
