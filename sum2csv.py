@@ -27,18 +27,14 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                 setting_name = child.attrib.get("name", "Unnamed_Setting").strip()
                 full_path = " / ".join(menu_path + [setting_name])
 
-                # 1. Current value: selectedOption for dropdowns, value for numeric/string inputs
-                current_val = child.attrib.get(
-                    "selectedOption",
-                    child.attrib.get("value", "")
-                ).strip()
+                # 1. Extract current value across Option, CheckBox, and Numeric/String settings
+                current_val = ""
+                for attr in ("selectedOption", "checkedStatus", "value"):
+                    if attr in child.attrib:
+                        current_val = child.attrib[attr].strip()
+                        break
 
-                if not current_val:
-                    curr_node = child.find("CurrentValue")
-                    if curr_node is not None and curr_node.text:
-                        current_val = curr_node.text.strip()
-
-                # 2. Extract default value and available options from <Information>
+                # 2. Extract default value from <Information>
                 default_val = ""
                 options_list = []
                 info_node = child.find("Information")
@@ -58,13 +54,15 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                         if opt.text and opt.text.strip()
                     ]
 
-                # 3. Capture remaining metadata attributes (e.g., type, questionId)
-                handled_keys = {"name", "selectedOption", "value", "defaultOption", "defaultValue"}
+                # 3. Capture remaining metadata attributes (e.g., type, order)
+                handled_keys = {"name", "selectedOption", "checkedStatus", "value"}
                 extra_attrs = {
                     k: v
                     for k, v in child.attrib.items()
                     if k not in handled_keys
                 }
+
+                is_modified = bool(current_val) and bool(default_val) and (current_val != default_val)
 
                 rows.append({
                     "Path": full_path,
@@ -73,6 +71,7 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                     "DefaultValue": default_val,
                     "Status": "Modified" if (default_val and current_val != default_val) else "Unchanged",
                     "Attributes": "; ".join(f"{k}={v}" for k, v in sorted(extra_attrs.items())),
+                    "Options": " | ".join(options_list)
                 })
             else:
                 walk(child, menu_path)
@@ -88,7 +87,7 @@ def write_csv(rows: list[dict], csv_path: Path):
     # Sort by Path so line-by-line diffs remain aligned even if XML node order shifts
     rows.sort(key=lambda r: r["Path"])
 
-    fieldnames = ["Path", "Setting", "CurrentValue", "DefaultValue", "Status", "Attributes"]
+    fieldnames = ["Path", "Setting", "CurrentValue", "DefaultValue", "Status", "Attributes", "Options"]
     with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
