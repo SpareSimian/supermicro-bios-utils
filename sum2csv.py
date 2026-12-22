@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+
+import csv
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def parse_sum_xml(xml_path: Path) -> list[dict]:
+    # Read with fallback in case SUM outputs extended ASCII (®, µ) without a matching encoding header
+    raw_bytes = xml_path.read_bytes()
+    try:
+        xml_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        xml_text = raw_bytes.decode("cp1252")
+
+    root = ET.fromstring(xml_text)
+    rows = []
+
+    def walk(node: ET.Element, menu_path: list[str]):
+        for child in node:
+            tag = child.tag
+
+            if tag == "Menu":
+                menu_name = child.attrib.get("name", "Unnamed_Menu").strip()
+                walk(child, menu_path + [menu_name])
+
+            elif tag == "Setting":
+                setting_name = child.attrib.get("name", "Unnamed_Setting").strip()
+                full_path = " / ".join(menu_path + [setting_name])
+
+                # SUM stores values either as child tags (<CurrentValue>) or attributes
+                curr_node = child.find("CurrentValue")
+                def_node = child.find("DefaultValue")
+
+                current_val = (
+                    curr_node.text.strip()
+                    if (curr_node is not None and curr_node.text)
+                    else child.attrib.get("selectedOption", child.attrib.get("value", ""))
+                )
+                default_val = (
+                    def_node.text.strip()
+                    if (def_node is not None and def_node.text)
+                    else child.attrib.get("defaultOption", "")
+                )
+
+                # Capture remaining metadata attributes (e.g., type, questionId)
+                extra_attrs = {
+                    k: v
+                    for k, v in child.attrib.items()
+                    if k not in {"name", "selectedOption", "value", "defaultOption"}
+                }
+
+                rows.append({
+                    "Path": full_path,
+                    "Setting": setting_name,
+                    "CurrentValue": current_val,
+                    "DefaultValue": default_val,
+                    "Status": "Modified" if (default_val and current_val != default_val) else "Unchanged",
+                    "Attributes": "; ".join(f"{k}={v}" for k, v in sorted(extra_attrs.items())),
+                })
+            else:
+                # Recurse through any wrapper tags (e.g., <Information>, <System>)
+                walk(child, menu_path)
+
+    walk(root, [])
+    return rows
+
+
+def write_csv(rows: list[dict], csv_path: Path):
+    if not rows:
+        print("No <Setting> elements found. Check the XML structure.", file=sys.stderr)
+        return
+
+    # Sort by Path so line-by-line diffs remain aligned even if XML node order shifts
+    rows.sort(key=lambda r: r["Path"])
+
+    fieldnames = ["Path", "Setting", "CurrentValue", "DefaultValue", "Status", "Attributes"]
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python sum_xml_to_csv.py <input.xml> [output.csv]")
+        sys.exit(1)
+
+    in_file = Path(sys.argv[1])
+    out_file = Path(sys.argv[2]) if len(sys.argv) > 2 else in_file.with_suffix(".csv")
+
+    parsed_rows = parse_sum_xml(in_file)
+    write_csv(parsed_rows, out_file)
+    print(f"Wrote {len(parsed_rows)} settings to {out_file}")
