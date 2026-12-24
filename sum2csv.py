@@ -6,6 +6,11 @@ from pathlib import Path
 
 PATH_SEP = " > "
 
+def format_menu_segment(menu_elem: ET.Element) -> str:
+    name = menu_elem.attrib.get("name", "Unnamed_Menu").strip()
+    order = menu_elem.attrib.get("order", "").strip()
+    return f"{name} [order={order}]" if order else name
+
 def parse_sum_xml(xml_path: Path) -> list[dict]:
     # Read with fallback in case SUM outputs extended ASCII (®, µ) without a matching encoding header
     raw_bytes = xml_path.read_bytes()
@@ -15,6 +20,12 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
         xml_text = raw_bytes.decode("cp1252")
 
     root = ET.fromstring(xml_text)
+
+    # Strip default XML namespaces if present so tag names match cleanly
+    for elem in root.iter():
+        if "}" in elem.tag:
+            elem.tag = elem.tag.split("}", 1)[1]
+
     rows = []
 
     def walk(node: ET.Element, menu_path: list[str]):
@@ -22,12 +33,14 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
             tag = child.tag
 
             if tag == "Menu":
-                menu_name = child.attrib.get("name", "Unnamed_Menu").strip()
-                walk(child, menu_path + [menu_name])
+                segment = format_menu_segment(child)
+                walk(child, menu_path + [segment])
 
             elif tag == "Setting":
                 setting_name = child.attrib.get("name", "Unnamed_Setting").strip()
-                full_path = PATH_SEP.join(menu_path + [setting_name])
+                setting_order = child.attrib.get("order", "").strip()
+                leaf_label = f"{setting_name} [order={setting_order}]" if setting_order else setting_name
+                full_path = PATH_SEP.join(menu_path + [leaf_label])
 
                 # 1. Extract current value across Option, CheckBox, and Numeric/String settings
                 current_val = ""
@@ -36,7 +49,7 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                         current_val = child.attrib[attr].strip()
                         break
 
-                # 2. Extract default value from <Information>
+                # 2. Extract default value and available options from <Information>
                 default_val = ""
                 options_list = []
                 info_node = child.find("Information")
@@ -56,7 +69,7 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                         if opt.text and opt.text.strip()
                     ]
 
-                # 3. Capture remaining metadata attributes (e.g., type, order)
+                # 3. Capture remaining metadata attributes (including order and type)
                 handled_keys = {"name", "selectedOption", "checkedStatus", "value"}
                 extra_attrs = {
                     k: v
@@ -71,9 +84,9 @@ def parse_sum_xml(xml_path: Path) -> list[dict]:
                     "Setting": setting_name,
                     "CurrentValue": current_val,
                     "DefaultValue": default_val,
-                    "Status": "Modified" if (default_val and current_val != default_val) else "Unchanged",
+                    "Status": "Modified" if is_modified else "Unchanged",
+                    "Options": " | ".join(options_list),
                     "Attributes": "; ".join(f"{k}={v}" for k, v in sorted(extra_attrs.items())),
-                    "Options": " | ".join(options_list)
                 })
             else:
                 walk(child, menu_path)
@@ -89,7 +102,7 @@ def write_csv(rows: list[dict], csv_path: Path):
     # Sort by Path so line-by-line diffs remain aligned even if XML node order shifts
     rows.sort(key=lambda r: r["Path"])
 
-    fieldnames = ["Path", "Setting", "CurrentValue", "DefaultValue", "Status", "Attributes", "Options"]
+    fieldnames = ["Path", "Setting", "CurrentValue", "DefaultValue", "Status", "Options", "Attributes"]
     with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()

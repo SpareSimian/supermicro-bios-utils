@@ -1,10 +1,18 @@
 # -*- coding: utf-8 -*-
 import csv
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PATH_SEP = " > "
+ORDER_SUFFIX_RE = re.compile(r"^(.*?)\s*\[order=([^\]]+)\]$")
+
+def parse_segment(segment: str) -> tuple[str, str]:
+    match = ORDER_SUFFIX_RE.match(segment.strip())
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+    return segment.strip(), ""
 
 def parse_extra_attrs(attr_str: str) -> dict[str, str]:
     attrs = {}
@@ -27,17 +35,21 @@ def determine_value_attr(attrs: dict[str, str], current_val: str, has_options: b
 
 def build_sum_xml(csv_path: Path, modified_only: bool = True) -> ET.ElementTree:
     root = ET.Element("BiosCfg")
-    menu_cache: dict[tuple[str, ...], ET.Element] = {}
+    menu_cache: dict[tuple[tuple[str, str], ...], ET.Element] = {}
 
-    def get_or_create_menu(menu_parts: list[str]) -> ET.Element:
+    def get_or_create_menu(menu_segments: list[str]) -> ET.Element:
         parent = root
-        current_key: list[str] = []
-        for part in menu_parts:
-            current_key.append(part)
+        current_key: list[tuple[str, str]] = []
+        for seg in menu_segments:
+            menu_name, menu_order = parse_segment(seg)
+            node_key = (menu_name, menu_order)
+            current_key.append(node_key)
             key_tuple = tuple(current_key)
             if key_tuple not in menu_cache:
-                menu_elem = ET.SubElement(parent, "Menu", {"name": part})
-                menu_cache[key_tuple] = menu_elem
+                menu_attrs = {"name": menu_name}
+                if menu_order:
+                    menu_attrs["order"] = menu_order
+                menu_cache[key_tuple] = ET.SubElement(parent, "Menu", menu_attrs)
             parent = menu_cache[key_tuple]
         return parent
 
@@ -49,11 +61,16 @@ def build_sum_xml(csv_path: Path, modified_only: bool = True) -> ET.ElementTree:
 
             path_parts = [p.strip() for p in row["Path"].split(PATH_SEP)]
             menu_parts = path_parts[:-1]
-            setting_name = row.get("Setting", path_parts[-1]).strip()
+            leaf_name, leaf_order = parse_segment(path_parts[-1])
+
+            setting_name = row.get("Setting", "").strip() or leaf_name
             current_val = row.get("CurrentValue", "").strip()
             has_options = bool(row.get("Options", "").strip())
 
             extra_attrs = parse_extra_attrs(row.get("Attributes", ""))
+            if leaf_order and "order" not in extra_attrs:
+                extra_attrs["order"] = leaf_order
+
             val_attr = determine_value_attr(extra_attrs, current_val, has_options)
 
             setting_attrs = {"name": setting_name}
